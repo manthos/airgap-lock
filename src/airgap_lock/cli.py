@@ -37,6 +37,8 @@ def parse_args(argv):
         p.add_argument("--timeout", type=seconds, metavar="SECONDS", help="kill the command after this long")
         p.add_argument("--isolation", choices=["auto", "userns", "sudo"], default="auto",
                        help="how to create the namespaces (default: userns, then sudo)")
+        p.add_argument("--allow-socket", action="append", default=[], metavar="PATH",
+                       help="let the command use this Unix socket of the host; can be repeated")
         if name == "run":
             p.add_argument("--mode", choices=["fail", "warn"], default="fail",
                            help="warn: report new destinations but don't fail (default: fail)")
@@ -66,6 +68,9 @@ def read_lock(path, action):
 
 def report_command(result, timeout):
     """Say how the command ended. True if it failed."""
+    for path, programs in sorted(result.blocked.items()):
+        if path != "/run/nscd/socket":  # every glibc program tries this one
+            say(f"blocked host socket: {path}  (by {', '.join(sorted(programs))})")
     if result.leftovers:
         what = "killed" if result.timed_out else "killed processes the command left running"
         say(f"{what}: {', '.join(result.leftovers)}")
@@ -120,7 +125,7 @@ def main(argv=None):
         return ERROR
     try:
         entries = read_lock(args.lockfile, args.action)
-        result = runner.run(args.cmd, args.timeout, args.isolation)
+        result = runner.run(args.cmd, args.timeout, args.isolation, args.allow_socket)
         return (compare if args.action == "run" else record)(args, entries, result)
     except runner.IsolationError as e:
         say(f"error: {e}")

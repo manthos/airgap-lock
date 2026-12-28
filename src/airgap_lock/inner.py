@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from airgap_lock import dns
+from airgap_lock import dns, sockets
 from airgap_lock.trace import LOCAL
 
 MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND = 2, 4, 8, 4096
@@ -24,9 +24,6 @@ PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL =
 # caller is root; everyone else loses all capabilities on exec anyway.
 # NET_ADMIN, SYS_MODULE, SYS_RAWIO, SYS_PTRACE, SYS_ADMIN, BPF
 ESCAPE_CAPS = (12, 16, 17, 19, 21, 39)
-# The system bus is here because systemd-resolved answers lookups on it too.
-RESOLVER_SOCKETS = ("/run/systemd/resolve/io.systemd.Resolve", "/run/systemd/resolve/io.systemd.Resolve.Monitor",
-                    "/run/nscd/socket", "/run/avahi-daemon/socket", "/run/dbus/system_bus_socket")
 TICK = 0.02
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -95,15 +92,17 @@ def isolate(cfg):
     hosts, own_names = read_hosts(socket.gethostname())
     if os.path.exists("/etc/hosts"):
         replace("/etc/hosts", hosts)
-    # nss-resolve, nss-mdns, nscd and resolvectl ask host daemons over Unix sockets, which
-    # would do the lookup outside. Force plain DNS and hide those sockets.
+    # nss-resolve and nss-mdns ask host daemons instead. Force plain DNS.
     if os.path.exists("/etc/nsswitch.conf"):
         with open("/etc/nsswitch.conf") as f:
             lines = [l for l in f if not l.startswith("hosts:")]
         replace("/etc/nsswitch.conf", "".join(lines) + "\nhosts: files dns\n")
-    for sock in RESOLVER_SOCKETS:
-        if os.path.exists(sock):
-            bind_over("/dev/null", sock)
+    blocked = list(sockets.to_block(cfg["sockets"], cfg["allowed"]))
+    for path in blocked:
+        try:
+            bind_over("/dev/null", path)
+        except FileNotFoundError:
+            pass  # closed in the meantime
 
     up = [l["ifname"] for l in json.loads(run_ip(cfg, "-j", "link", "show", "up")) if l]
     if up != ["lo"]:
@@ -120,7 +119,7 @@ def isolate(cfg):
         with s:
             if s.connect_ex((target, 9)) not in (errno.ENETUNREACH, errno.EADDRNOTAVAIL):
                 raise RuntimeError(f"a route to {target} still exists")
-    return own_names
+    return own_names, blocked
 
 
 def read_environ(cfg):
@@ -235,8 +234,10 @@ def main():
         launcher = select.poll()
         launcher.register(os.open(os.path.join(cfg["dir"], "alive"), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 0)
         env = read_environ(cfg)  # needs the host's /proc
-        server = dns.FakeDNS(isolate(cfg))
+        own_names, blocked = isolate(cfg)
+        server = dns.FakeDNS(own_names)
         drop_privileges(cfg)
+        sockets.refuse_vsock(libc)
         proc = start(cfg, env)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
         print(f"{e} {getattr(e, 'stderr', '') or ''}".strip(), file=sys.stderr)
@@ -251,6 +252,6 @@ def main():
     path = os.path.join(cfg["dir"], "result.json")
     with open(path + ".part", "w") as f:
         json.dump({"code": code, "timed_out": timed_out, "leftovers": leftovers,
-                   "pid": proc.pid, "names": server.names()}, f)
+                   "pid": proc.pid, "names": server.names(), "blocked": blocked}, f)
     os.chmod(path + ".part", 0o644)
     os.rename(path + ".part", path)

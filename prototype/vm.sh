@@ -35,7 +35,7 @@ users:
     sudo: "ALL=(ALL) NOPASSWD:ALL"
     ssh_authorized_keys: ["$(cat key.pub)"]
 package_update: true
-packages: [strace, curl, nodejs, iproute2, python3, python3-pytest]
+packages: [strace, curl, nodejs, iproute2, python3, python3-pytest, docker.io, nscd]
 YAML
   genisoimage -quiet -o seed.iso -V cidata -J -r seed/user-data seed/meta-data
   qemu-img create -q -f qcow2 -b "$img" -F qcow2 disk.qcow2 12G

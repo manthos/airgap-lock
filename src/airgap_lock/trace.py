@@ -11,6 +11,7 @@ CALL = re.compile(r"^(\w+)\((.*)$")
 ADDR = re.compile(r'sin6?_port=htons\((\d+)\).*?(?:inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)")')
 # The namespace's own addresses besides loopback; see inner.isolate().
 LOCAL = ("192.0.2.1", "2001:db8::1")
+UNIX = re.compile(r'sun_path="([^"]+)"')
 UNFINISHED = " <unfinished ...>"
 
 
@@ -35,9 +36,10 @@ def calls(lines):
 
 
 def parse(lines, by_name, root_pid):
-    """Return ({Destination: {process names}}, command started, trace complete)."""
+    """Return ({Destination: {process names}}, {Unix socket path: {process names}},
+    command started, trace complete)."""
     by_addr = {a: n for n, a in by_name.items() if a}
-    found, contacted, program = {}, set(), {}
+    found, paths, contacted, program = {}, {}, set(), {}
     started = complete = False
     for pid, comm, text in calls(lines):
         if text.startswith("+++ ") and int(pid) == root_pid:
@@ -57,6 +59,8 @@ def parse(lines, by_name, root_pid):
             udp = re.match(r"\d+<UDP", rest)
         else:  # a send that names its destination: UDP, unless it is TCP Fast Open
             udp = not re.match(r"\d+<TCP", rest)
+        for path in UNIX.findall(rest):
+            paths.setdefault(path, set()).add(program.get(pid) or comm or "?")
         for port, v4, v6 in ADDR.findall(rest):
             ip = ipaddress.ip_address(v4 or v6)
             ip = getattr(ip, "ipv4_mapped", None) or ip
@@ -70,6 +74,6 @@ def parse(lines, by_name, root_pid):
             found.setdefault(dest, set()).add(program.get(pid) or comm or "?")
     for name in by_name.keys() - contacted:
         found[Destination(name)] = set()
-    return found, started, complete
+    return found, paths, started, complete
 
 

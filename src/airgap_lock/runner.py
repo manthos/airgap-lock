@@ -12,7 +12,7 @@ import sys
 import tempfile
 from typing import NamedTuple
 
-from airgap_lock import trace
+from airgap_lock import sockets, trace
 
 BOOT = "import sys; sys.path.append(sys.argv.pop(1)); from airgap_lock.inner import main; main()"
 
@@ -33,6 +33,7 @@ class Result(NamedTuple):
     timed_out: bool
     leftovers: list
     seen: dict  # Destination -> process names
+    blocked: dict  # path of a blocked host socket it tried -> process names
 
 
 def find_tools():
@@ -61,7 +62,7 @@ def original_environ():
         return dict(e.split(b"=", 1) for e in f.read().split(b"\0") if b"=" in e)
 
 
-def attempt(method, cmd, timeout, tools, quiet=False):
+def attempt(method, cmd, timeout, tools, allowed=(), quiet=False):
     """One isolated run. Raises IsolationError if the command wasn't fully traced."""
     umask = os.umask(0o077)
     os.umask(umask)
@@ -72,6 +73,7 @@ def attempt(method, cmd, timeout, tools, quiet=False):
         keep = os.open(alive, os.O_RDWR | os.O_CLOEXEC)
         cfg = dict(dir=d, cmd=cmd, method=method, timeout=timeout, launcher=os.getpid(), umask=umask,
                    uid=os.getuid(), gid=os.getgid(), groups=os.getgroups(), strace=tools["strace"], ip=tools["ip"],
+                   sockets=sockets.listed(), allowed=[os.path.abspath(p) for p in allowed],
                    signals=SIGNALS, ignored=[s for s in SIGNALS if signal.getsignal(s) == signal.SIG_IGN],
                    host_ns={n: os.stat(f"/proc/self/ns/{n}").st_ino for n in ("net", "mnt", "pid")})
         pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) if quiet else {}
@@ -99,15 +101,19 @@ def attempt(method, cmd, timeout, tools, quiet=False):
         except FileNotFoundError:
             raise IsolationError((err or b"").decode(errors="replace").strip() or "no result from the isolated run") from None
         with open(log, errors="replace") as f:
-            seen, started, complete = trace.parse(f, r["names"], r["pid"])
+            seen, paths, started, complete = trace.parse(f, r["names"], r["pid"])
     if not started:
         raise IsolationError(f"could not start {cmd[0]!r}")
     if not complete:
         raise IsolationError("the trace is incomplete, so destinations may be missing")
-    return Result(r["code"], r["timed_out"], r["leftovers"], seen)
+    blocked = {}
+    for path, programs in paths.items():
+        if (real := os.path.realpath(path)) in r["blocked"]:
+            blocked.setdefault(real, set()).update(programs)
+    return Result(r["code"], r["timed_out"], r["leftovers"], seen, blocked)
 
 
-def run(cmd, timeout=None, method="auto"):
+def run(cmd, timeout=None, method="auto", allowed=()):
     tools = find_tools()
     if not shutil.which(cmd[0]):
         raise IsolationError(f"command not found: {cmd[0]}")
@@ -122,9 +128,9 @@ def run(cmd, timeout=None, method="auto"):
         # Rehearse the whole chain, tracing included, on a command that does
         # nothing. The real command starts only if that worked.
         try:
-            attempt(m, [shutil.which("true") or "/bin/true"], 20, tools, quiet=True)
+            attempt(m, [shutil.which("true") or "/bin/true"], 20, tools, allowed, quiet=True)
         except IsolationError as e:
             problems.append(f"{m}: {e}")
             continue
-        return attempt(m, cmd, timeout, tools)
+        return attempt(m, cmd, timeout, tools, allowed)
     raise IsolationError("; ".join(problems))

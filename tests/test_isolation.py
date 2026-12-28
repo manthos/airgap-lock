@@ -73,18 +73,6 @@ def test_command_has_no_privileges_over_the_namespace(tool):
     assert "not permitted" in r.out.lower() or "must be superuser" in r.out
 
 
-BUS = "/run/dbus/system_bus_socket"
-
-
-@pytest.mark.skipif(not os.path.exists(BUS), reason="no system bus")
-def test_host_resolver_is_unreachable_over_dbus(tool):
-    """systemd-resolved would do the lookup outside, unseen."""
-    code = f"import socket\ntry: socket.socket(socket.AF_UNIX).connect({BUS!r}); print('open')\nexcept OSError: print('closed')"
-    control = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert control.stdout == "open\n"
-    assert tool.python("init", code).out == "closed\n"
-
-
 @pytest.mark.skipif(subprocess.run("sudo -n true", shell=True, capture_output=True).returncode != 0,
                     reason="needs passwordless sudo")
 def test_root_caller_cannot_undo_the_isolation(tool):

@@ -43,6 +43,7 @@ A wildcard covers subdomains at any depth, but not the domain itself.
 | `--timeout SECONDS` | Kill the command after this long. `init` and `update` then write nothing. |
 | `--mode warn` | `run` only: report new destinations without failing. Adds annotations on GitHub. |
 | `--lockfile PATH` | Default: `airgap-lock.lock` |
+| `--allow-socket PATH` | Let the command use this Unix socket of the host, such as a local database. Can be repeated. |
 | `--isolation userns\|sudo` | How to create the namespaces. Default: `userns`, then `sudo`. |
 
 | Exit code | |
@@ -72,7 +73,8 @@ failing is normal the first time something runs offline.
    `nsswitch.conf` are replaced inside the namespace only.
 3. `strace` records connects and UDP sends, with the process name.
 4. Addresses are mapped back to hostnames. Hardcoded IPs are shown as they are.
-5. When the command exits, anything it left running is killed.
+5. Unix sockets that exist on the host are blocked, and vsock is refused.
+6. When the command exits, anything it left running is killed.
 
 The whole chain is first rehearsed on `true`. If the isolation can't be set up,
 your command is not run.
@@ -85,16 +87,40 @@ your command is not run.
   a login. A lockfile is not a full list of what the command uses online, so
   don't use it as a firewall allowlist.
 - **Only code that runs is seen.** An untested path is an unknown path.
-- **Local helpers can bypass it.** A command that asks a daemon over a Unix
-  socket (Docker, for example) can have that daemon use the network.
 - **`sudo` and other setuid programs don't gain privileges** inside the command.
 - **Background processes end with the command.** What they would have contacted
   later is not seen.
-- **The system D-Bus is unavailable** inside, since the host's resolver answers on it.
+- **Services on the host are unavailable** inside, including Docker, D-Bus and
+  databases. See the next section.
 - **`io_uring` is unavailable** inside, since it can connect without being traced.
 - **Tracing needs `ptrace`.** A debugger or another `strace` won't work inside,
   and some containers forbid it.
 - **It is not proof of an air gap**, and it is not a sandbox for hostile code.
+
+### Local sockets
+
+A network namespace doesn't cover Unix sockets, so a program on the host could
+use the network for the command without being seen. airgap-lock blocks every
+socket that exists when the run starts: systemd-resolved, nscd, Avahi, D-Bus,
+systemd, Docker, containerd, Podman, snapd, SSH and GPG agents, databases and so
+on. When a command tries one, airgap-lock says so. This is only a note and
+doesn't change the exit code.
+
+These stay reachable:
+
+- **Displays, logs and user lookups:** X11 and Wayland, the systemd journal and
+  syslog, and the systemd and SSSD user databases. SSSD may ask its server for a
+  user name. A program that controls a display can type into other windows.
+- **Anything you pass to `--allow-socket`.** Allowing Docker's socket, for
+  example, gives the command the network through containers, unseen.
+- **Sockets created during the run**, such as when a host service restarts.
+- **Unusual paths:** a socket that is also visible through a second mount, or one
+  outside `/run` and `/tmp` that belongs to another network namespace, such as a
+  container's.
+
+Not sockets, but also ways out: **network file systems** (NFS, SSHFS, GVFS), where
+the host does the transfer, and **files that a host program acts on**, such as
+cron jobs.
 
 ## Compared with other tools
 

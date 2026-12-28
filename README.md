@@ -1,0 +1,77 @@
+# airgap-lock
+
+An offline test with a lockfile.
+
+Run a command with no network. airgap-lock records every destination it tried
+to reach and fails if one isn't in a lockfile you commit.
+
+> **Status: prototype.** The isolation, DNS and tracing chain works (see
+> `prototype/`). The `airgap-lock` command and the GitHub Action below are
+> planned and do not exist yet.
+
+It answers one question: *does this command still run offline, and if not, what
+did it reach for first?* It is a test, like a snapshot test. It is not a
+security monitor, and it does not protect a CI job.
+
+## Quick start (planned)
+
+```bash
+airgap-lock init -- pytest      # record destinations in airgap-lock.lock
+airgap-lock run -- pytest       # fail if a new destination appears
+airgap-lock update -- pytest    # accept the current destinations
+```
+
+Linux only. Needs Python 3.11+, `strace`, `unshare` and `ip`. On Ubuntu 24.04,
+including GitHub's runners, it also needs passwordless `sudo` to create the
+namespaces. Your command still runs as you, with your groups and environment.
+
+## How it works
+
+1. New network and mount namespaces are created with only loopback up.
+2. A fake DNS server inside gives each hostname its own `127.x` address.
+   `resolv.conf` is replaced inside the namespace only.
+3. `strace` records connects and UDP sends, with the process name.
+4. Addresses are mapped back to hostnames. Hardcoded IPs are shown as they are.
+
+If the isolation can't be set up, the command is not run.
+
+## Limits
+
+- **Only first contacts are seen.** Every outside connection fails, so anything
+  the command would contact only after a successful reply never appears: a
+  redirect target, a download host named in an API response, the second step of
+  a login. A lockfile is not a full list of what the command uses online, so
+  don't use it as a firewall allowlist.
+- **Only code that runs is seen.** An untested path is an unknown path.
+- **Local helpers can bypass it.** A command that asks a daemon over a Unix
+  socket (Docker, for example) can have that daemon use the network.
+- **`sudo` and other setuid programs don't gain privileges** inside the command.
+- **It is not proof of an air gap**, and it is not a sandbox for hostile code.
+
+## Compared with other tools
+
+| | airgap-lock | [Harden-Runner](https://github.com/step-security/harden-runner) | [airgap-check](https://github.com/humanethq/airgap-check) |
+|---|---|---|---|
+| Purpose | Offline test of one command | Security monitoring of CI jobs | Find what an AI app fetches at runtime, before an offline deployment |
+| Network during the run | None | On: audited, or limited to allowed domains | None with `--run`; the default scan doesn't run the app |
+| What it sees | First contacts by any traced process | Real traffic, including what follows a successful reply; also file and process events | Static findings; with `--run`, DNS, TLS and HTTP attempts plus Python and Node hooks |
+| What it compares against | A lockfile in your repository | A baseline built from past runs, or an allowlist | Built-in and custom rules |
+| Needs | Linux, `strace`, usually `sudo` | A GitHub Actions runner (Linux, Windows or macOS) | A single Go binary; Docker for `--run` |
+
+**Choose Harden-Runner** to detect or block unwanted traffic in real CI jobs.
+airgap-lock does neither. Harden-Runner is free for public repositories on
+GitHub-hosted runners; private repositories and self-hosted runners need its
+paid tier.
+
+**Choose airgap-check** to prepare an AI app for an offline deployment. It can
+find problems without running the code and suggests fixes such as cache
+pre-warming and telemetry settings. airgap-lock does neither.
+
+**Choose airgap-lock** when you have a command, in any language, that should
+work offline, and you want a reviewable diff when that changes.
+
+For Python tests alone, [pytest-socket](https://github.com/miketheman/pytest-socket)
+is simpler: it blocks Python's `socket` inside the test process and needs no
+privileges, but doesn't cover other programs the tests start.
+
+Comparison based on each project's README, December 2026.

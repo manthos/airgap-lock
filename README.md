@@ -5,15 +5,14 @@ An offline test with a lockfile.
 Run a command with no network. airgap-lock records every destination it tried
 to reach and fails if one isn't in a lockfile you commit.
 
-> **Status: prototype.** The isolation, DNS and tracing chain works (see
-> `prototype/`). The `airgap-lock` command and the GitHub Action below are
-> planned and do not exist yet.
+> **Status: early.** Tested on Ubuntu 22.04 and in an Ubuntu 24.04 VM set up like
+> a GitHub runner. Not published yet, and the action hasn't run on GitHub.
 
 It answers one question: *does this command still run offline, and if not, what
 did it reach for first?* It is a test, like a snapshot test. It is not a
 security monitor, and it does not protect a CI job.
 
-## Quick start (planned)
+## Quick start
 
 ```bash
 airgap-lock init -- pytest      # record destinations in airgap-lock.lock
@@ -25,15 +24,58 @@ Linux only. Needs Python 3.11+, `strace`, `unshare` and `ip`. On Ubuntu 24.04,
 including GitHub's runners, it also needs passwordless `sudo` to create the
 namespaces. Your command still runs as you, with your groups and environment.
 
+The lockfile is meant to be read and reviewed:
+
+```
+api.example.com:443
+*.cdn.example.com:443
+metrics.example.org:8125/udp
+telemetry.example.net  lookup only
+```
+
+`host:port` is TCP. `lookup only` means the name was looked up but never
+contacted; if the command later connects to it, that counts as new. You can
+write wildcards by hand, and `update` keeps those that still match something.
+A wildcard covers subdomains at any depth, but not the domain itself.
+
+| Option | |
+|---|---|
+| `--timeout SECONDS` | Kill the command after this long. `init` and `update` then write nothing. |
+| `--mode warn` | `run` only: report new destinations without failing. Adds annotations on GitHub. |
+| `--lockfile PATH` | Default: `airgap-lock.lock` |
+| `--isolation userns\|sudo` | How to create the namespaces. Default: `userns`, then `sudo`. |
+
+| Exit code | |
+|---|---|
+| 0 | No new destination |
+| 1 | New destination |
+| 2 | airgap-lock error. The command was not run, or its trace can't be trusted. |
+| 3 | The command failed or timed out, with no new destination |
+
+`init` and `update` still write the lockfile when the command fails, because
+failing is normal the first time something runs offline.
+
+### GitHub Action
+
+```yaml
+- uses: OWNER/airgap-lock@REF   # not published yet
+  with:
+    run: pytest
+    mode: fail   # or warn
+```
+
 ## How it works
 
-1. New network and mount namespaces are created with only loopback up.
-2. A fake DNS server inside gives each hostname its own `127.x` address.
-   `resolv.conf` is replaced inside the namespace only.
+1. New network, mount and PID namespaces are created with only loopback up.
+2. A fake DNS server inside gives each hostname its own address from
+   198.18.0.0/15, which has no route. `resolv.conf`, `hosts` and
+   `nsswitch.conf` are replaced inside the namespace only.
 3. `strace` records connects and UDP sends, with the process name.
 4. Addresses are mapped back to hostnames. Hardcoded IPs are shown as they are.
+5. When the command exits, anything it left running is killed.
 
-If the isolation can't be set up, the command is not run.
+The whole chain is first rehearsed on `true`. If the isolation can't be set up,
+your command is not run.
 
 ## Limits
 
@@ -46,6 +88,12 @@ If the isolation can't be set up, the command is not run.
 - **Local helpers can bypass it.** A command that asks a daemon over a Unix
   socket (Docker, for example) can have that daemon use the network.
 - **`sudo` and other setuid programs don't gain privileges** inside the command.
+- **Background processes end with the command.** What they would have contacted
+  later is not seen.
+- **The system D-Bus is unavailable** inside, since the host's resolver answers on it.
+- **`io_uring` is unavailable** inside, since it can connect without being traced.
+- **Tracing needs `ptrace`.** A debugger or another `strace` won't work inside,
+  and some containers forbid it.
 - **It is not proof of an air gap**, and it is not a sandbox for hostile code.
 
 ## Compared with other tools

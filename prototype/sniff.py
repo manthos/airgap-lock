@@ -3,7 +3,7 @@ while cases.sh runs, and look for the destinations the cases tried to reach.
 usage: sudo sniff.py USER METHOD"""
 import ipaddress, os, socket, subprocess, sys, threading, time
 IPS = ["93.184.216.34", "8.8.8.8", "2606:4700::1111"]
-NAMES = ["api.example.com", "registry.npmjs.org", "metrics.example.org", "child.example.net", "auto.example.com"]
+NAMES = ["api.example.com", "registry.npmjs.org", "metrics.example.org", "child.example.net", "auto.example.com", "somehost.example.com"]
 CONTROL = f"control-{os.urandom(4).hex()}.example.com"  # fresh, so no DNS cache answers it
 wire = lambda n: b"".join(bytes([len(p)]) + p.encode() for p in n.split("."))
 needles = {**{i: ipaddress.ip_address(i).packed for i in IPS}, **{n: wire(n) for n in NAMES + [CONTROL]}}

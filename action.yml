@@ -1,0 +1,26 @@
+name: airgap-lock
+description: An offline test with a lockfile. Fails if a command tries to reach a new destination.
+inputs:
+  run:
+    description: Command to run offline. Runs in bash, like a workflow step.
+    required: true
+  mode:
+    description: "fail, or warn to annotate new destinations without failing"
+    default: fail
+runs:
+  using: composite
+  steps:
+    - name: Install strace
+      shell: bash
+      run: command -v strace >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq strace; }
+    - name: Run offline
+      shell: bash
+      env:
+        AIRGAP_LOCK_RUN: ${{ inputs.run }}
+        AIRGAP_LOCK_MODE: ${{ inputs.mode }}
+        AIRGAP_LOCK_PATH: ${{ github.action_path }}
+      # Not exported any further, so the command sees the job's own environment.
+      run: |
+        cmd=$AIRGAP_LOCK_RUN mode=$AIRGAP_LOCK_MODE path=$AIRGAP_LOCK_PATH
+        unset AIRGAP_LOCK_RUN AIRGAP_LOCK_MODE AIRGAP_LOCK_PATH
+        python3 "$path/src/airgap_lock" run --mode "$mode" -- bash --noprofile --norc -eo pipefail -c "$cmd"

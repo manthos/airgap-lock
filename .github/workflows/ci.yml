@@ -1,0 +1,47 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq strace
+      - run: pip install -e '.[test]'
+      - run: pytest -v
+      - run: airgap-lock --help
+  action:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Empty lockfile
+        run: touch airgap-lock.lock
+      - name: Local traffic only must pass
+        uses: ./
+        with:
+          run: |
+            test -z "${AIRGAP_LOCK_RUN+x}"
+            python3 -m http.server 8000 --bind 127.0.0.1 &
+            sleep 1
+            curl -sSf http://localhost:8000/README.md >/dev/null
+      - name: New destination must fail
+        id: fail
+        continue-on-error: true
+        uses: ./
+        with:
+          run: curl -sS https://api.example.com || true
+      - name: Warn mode must pass
+        uses: ./
+        with:
+          run: curl -sS https://api.example.com || true
+          mode: warn
+      - name: Check that the failure happened
+        run: test "${{ steps.fail.outcome }}" = failure

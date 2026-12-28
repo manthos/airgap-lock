@@ -1,6 +1,8 @@
 #!/bin/bash
-# Runs real clients through the prototype, in parallel. usage: cases.sh METHOD
-cd "$(dirname "$0")"; PY=${PY:-python3}; P="$PY proto.py --method $1 --"; out=$(mktemp -d)
+# Runs real clients through airgap-lock, in parallel. usage: cases.sh METHOD
+# /dev/null is an empty lockfile, so every destination is reported as new.
+cd "$(dirname "$0")"; PY=${PY:-python3}; out=$(mktemp -d)
+P="$PY ../src/airgap_lock run --lockfile /dev/null --isolation $1 --"
 run(){ n=$1; shift; { echo "== $n"; timeout 40 "$@"; echo "exit=$?"; } >"$out/$n" 2>&1 & }
 before=$(sha256sum /etc/resolv.conf /etc/nsswitch.conf; readlink /etc/resolv.conf)
 run 01-curl $P curl -sS -m 5 https://api.example.com/x
@@ -49,13 +51,22 @@ PYEOF
   if getent group airgapextra >/dev/null && sudo -n true 2>/dev/null; then
     echo "readable through extra group" | sudo tee "$out/grpfile" >/dev/null
     sudo chown root:airgapextra "$out/grpfile"; sudo chmod 040 "$out/grpfile"
-    $P cat "$out/grpfile" 2>&1 | grep -v proto
+    $P cat "$out/grpfile" 2>&1 | grep -v airgap-lock:
   fi
 } >"$out/12-user-and-groups" 2>&1 &
 run 13-ipv6-localhost $P $PY -c 'import socket
 s=socket.create_server(("::1",0),family=socket.AF_INET6);c=socket.create_connection(("::1",s.getsockname()[1]));print("local ipv6 ok")'
-run 14-auto-method $PY proto.py -- curl -sS -m 5 https://auto.example.com
+run 14-auto-method $PY ../src/airgap_lock run --lockfile /dev/null -- curl -sS -m 5 https://auto.example.com
+run 15-wildcard-server $P $PY -c 'import socket
+s=socket.create_server(("0.0.0.0",8080));s.settimeout(.5);socket.create_connection(("127.0.0.1",8080));s.accept();print("control: server works")
+try: socket.create_connection(("somehost.example.com",8080),2)
+except OSError as e: print(e)
+try: s.accept();print("SERVER REACHED")
+except TimeoutError: print("server not reached")'
+run 16-leftover-process $P sh -c 'setsid sleep 987 & sleep .2; exit 0'
+run 17-timeout $PY ../src/airgap_lock run --lockfile /dev/null --isolation $1 --timeout 1 -- sh -c 'sleep 987 & exec sleep 987'
 wait 2>/dev/null; cat "$out"/[01]*
 after=$(sha256sum /etc/resolv.conf /etc/nsswitch.conf; readlink /etc/resolv.conf)
 [ "$before" = "$after" ] && echo "host resolv.conf and nsswitch.conf: unchanged" || echo "HOST FILES CHANGED"
+pgrep -af "^sleep 987" && echo "PROCESSES SURVIVED" || echo "no processes survived"
 rm -rf "$out"

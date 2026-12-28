@@ -1,0 +1,130 @@
+"""Launch a command in isolation and collect what it tried to reach.
+
+launcher (you) -> [sudo] unshare -> inner.py (PID 1, privileged only inside
+the namespaces) -> strace and the command (both you)
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from typing import NamedTuple
+
+from airgap_lock import trace
+
+BOOT = "import sys; sys.path.append(sys.argv.pop(1)); from airgap_lock.inner import main; main()"
+
+
+SIGNALS = (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP)
+
+
+class IsolationError(Exception):
+    pass
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Result(NamedTuple):
+    code: int | None  # None when it timed out; negative for a signal
+    timed_out: bool
+    leftovers: list
+    seen: dict  # Destination -> process names
+
+
+def find_tools():
+    path = os.environ.get("PATH", os.defpath) + ":/usr/sbin:/sbin"
+    tools = {t: shutil.which(t, path=path) for t in ("strace", "unshare", "ip")}
+    missing = [t for t, p in tools.items() if not p]
+    if missing:
+        raise IsolationError(f"not installed: {', '.join(missing)}")
+    return tools
+
+
+def command_line(method, cfg, tools):
+    python = [sys.executable, "-I", "-c", BOOT, os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+              json.dumps(cfg)]
+    ns = [tools["unshare"], "--net", "--mount", "--pid", "--fork", "--kill-child"]
+    if method == "userns":
+        return [*ns, "--user", "--map-current-user", "--keep-caps", "--", *python]
+    # sudo drops LD_LIBRARY_PATH, which a Python from setup-python may need.
+    lib = os.environ.get("LD_LIBRARY_PATH")
+    return ["sudo", "-n", "--", *ns, "--", *(["env", f"LD_LIBRARY_PATH={lib}"] if lib else []), *python]
+
+
+def original_environ():
+    """The environment as we received it, before Python's own locale changes."""
+    with open("/proc/self/environ", "rb") as f:
+        return dict(e.split(b"=", 1) for e in f.read().split(b"\0") if b"=" in e)
+
+
+def attempt(method, cmd, timeout, tools, quiet=False):
+    """One isolated run. Raises IsolationError if the command wasn't fully traced."""
+    umask = os.umask(0o077)
+    os.umask(umask)
+    with tempfile.TemporaryDirectory(prefix="airgap-lock-", ignore_cleanup_errors=True) as d:
+        alive, log = os.path.join(d, "alive"), os.path.join(d, "trace")
+        os.mkfifo(alive, 0o600)
+        os.close(os.open(log, os.O_CREAT | os.O_WRONLY, 0o600))
+        keep = os.open(alive, os.O_RDWR | os.O_CLOEXEC)
+        cfg = dict(dir=d, cmd=cmd, method=method, timeout=timeout, launcher=os.getpid(), umask=umask,
+                   uid=os.getuid(), gid=os.getgid(), groups=os.getgroups(), strace=tools["strace"], ip=tools["ip"],
+                   signals=SIGNALS, ignored=[s for s in SIGNALS if signal.getsignal(s) == signal.SIG_IGN],
+                   host_ns={n: os.stat(f"/proc/self/ns/{n}").st_ino for n in ("net", "mnt", "pid")})
+        pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) if quiet else {}
+        try:
+            proc = subprocess.Popen(command_line(method, cfg, tools), env=original_environ(), **pipes)
+        except OSError as e:
+            os.close(keep)
+            raise IsolationError(str(e)) from None
+        try:
+            _, err = proc.communicate()
+        except BaseException:
+            os.close(keep)  # PID 1 inside notices and takes everything down
+            keep = None
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        finally:
+            if keep is not None:
+                os.close(keep)
+        try:
+            with open(os.path.join(d, "result.json")) as f:
+                r = json.load(f)
+        except FileNotFoundError:
+            raise IsolationError((err or b"").decode(errors="replace").strip() or "no result from the isolated run") from None
+        with open(log, errors="replace") as f:
+            seen, started, complete = trace.parse(f, r["names"], r["pid"])
+    if not started:
+        raise IsolationError(f"could not start {cmd[0]!r}")
+    if not complete:
+        raise IsolationError("the trace is incomplete, so destinations may be missing")
+    return Result(r["code"], r["timed_out"], r["leftovers"], seen)
+
+
+def run(cmd, timeout=None, method="auto"):
+    tools = find_tools()
+    if not shutil.which(cmd[0]):
+        raise IsolationError(f"command not found: {cmd[0]}")
+
+    def stop(signum, _):
+        raise Interrupted(signal.Signals(signum).name)
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(s) != signal.SIG_IGN:  # nohup
+            signal.signal(s, stop)
+    problems = []
+    for m in ("userns", "sudo") if method == "auto" else (method,):
+        # Rehearse the whole chain, tracing included, on a command that does
+        # nothing. The real command starts only if that worked.
+        try:
+            attempt(m, [shutil.which("true") or "/bin/true"], 20, tools, quiet=True)
+        except IsolationError as e:
+            problems.append(f"{m}: {e}")
+            continue
+        return attempt(m, cmd, timeout, tools)
+    raise IsolationError("; ".join(problems))

@@ -3,7 +3,7 @@
 # restricted by AppArmor, user "runner" (UID 1001) with passwordless sudo.
 # Needs qemu with KVM and genisoimage. No root on the host.
 #   vm.sh up      download (245 MB, once, checksum verified) and boot
-#   vm.sh test    copy the prototype in and run every case under the sniffer
+#   vm.sh test    copy the project in, run every case under the sniffer, then pytest
 #   vm.sh ssh CMD
 #   vm.sh down    stop the VM (the image stays cached)
 set -euo pipefail
@@ -35,7 +35,7 @@ users:
     sudo: "ALL=(ALL) NOPASSWD:ALL"
     ssh_authorized_keys: ["$(cat key.pub)"]
 package_update: true
-packages: [strace, curl, nodejs, iproute2, python3]
+packages: [strace, curl, nodejs, iproute2, python3, python3-pytest]
 YAML
   genisoimage -quiet -o seed.iso -V cidata -J -r seed/user-data seed/meta-data
   qemu-img create -q -f qcow2 -b "$img" -F qcow2 disk.qcow2 12G
@@ -47,8 +47,9 @@ YAML
   for _ in $(seq 60); do vssh true 2>/dev/null && break; sleep 1; done
   vssh 'timeout 100 cloud-init status --wait >/dev/null; strace --version | head -1; node --version; sysctl kernel.apparmor_restrict_unprivileged_userns' ;;
 test)
-  tar c -C "$here" proto.py cases.sh sniff.py | vssh 'mkdir -p ~/prototype && tar x -C ~/prototype'
-  vssh 'sudo python3 prototype/sniff.py runner sudo' ;;
+  tar c -C "$here/.." --exclude=__pycache__ prototype src tests pyproject.toml | vssh 'rm -rf prototype src tests; tar x'
+  vssh 'sudo python3 prototype/sniff.py runner sudo'
+  vssh 'AIRGAP_TEST_ISOLATION=sudo tests/run_parallel.sh python3' ;;
 ssh) shift; vssh "$@" ;;
 down) running && kill "$(cat qemu.pid)" && echo stopped || echo "not running" ;;
 *) sed -n '2,9p' "$here/vm.sh"; exit 2 ;;

@@ -20,6 +20,22 @@ offline tools and local AI apps. A model server already running on the host can'
 be reached, so the command has to start its own. **Poor fit:** code that needs
 live responses.
 
+## What it found
+
+The first real project was a Python voice agent with 620 tests. They all passed
+offline, but `airgap-lock init` recorded one destination:
+
+```
+mobile.events.data.microsoft.com:443
+```
+
+It came from `onnxruntime` 1.32.0, whose privacy notice says that official builds
+send telemetry to Microsoft by default. Importing the package was enough to
+trigger the attempt, several seconds later. With `ORT_DISABLE_TELEMETRY=1` set
+before `onnxruntime` is imported, all 620 tests passed with no destinations.
+
+airgap-lock saw the connection attempt, not what would have been sent.
+
 ## Install
 
 Linux only. Needs Python 3.11+, `strace`, `unshare` and `ip`. On Ubuntu 24.04,

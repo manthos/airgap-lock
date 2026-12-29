@@ -5,8 +5,54 @@ An offline test with a lockfile.
 Run a command with no network. airgap-lock records every destination it tried
 to reach and fails if one isn't in a lockfile you commit.
 
-> **Status: early.** Tested on Ubuntu 22.04 and in an Ubuntu 24.04 VM set up like
-> a GitHub runner. Not published yet, and the action hasn't run on GitHub.
+```console
+$ airgap-lock run -- pytest -q
+.                                                                        [100%]
+1 passed in 0.09s
+airgap-lock: new destination: telemetry.example.net:443  (by pytest)
+airgap-lock: if this is expected, run `airgap-lock update` and commit the lockfile
+$ echo $?
+1
+```
+
+The test passed because the app ignores telemetry errors. airgap-lock still saw
+the attempt.
+
+## Quick start
+
+Linux only, with Python 3.11+ and `strace`. See [Install](#install) for the rest.
+
+```bash
+pipx install git+https://github.com/manthos/airgap-lock@v0.1.0
+
+airgap-lock init -- pytest      # record destinations in airgap-lock.lock
+airgap-lock run -- pytest       # fail if a new destination appears
+airgap-lock update -- pytest    # accept the current destinations
+```
+
+Commit `airgap-lock.lock`, then check it in GitHub Actions on `ubuntu-24.04`,
+after the steps that install your project:
+
+```yaml
+- uses: manthos/airgap-lock@v0.1.0
+  with:
+    run: pytest
+    mode: fail   # or warn, to annotate without failing
+```
+
+**Main limits** ([all of them](#limits)):
+
+- **Only first contacts are seen.** Every outside connection fails, so what would
+  follow a successful reply never appears.
+- **Only code that runs is seen**, and a call that a library makes some seconds
+  after it is imported is missed if the command ends sooner.
+- **It catches accidental calls.** It is not a sandbox or proof of an air gap, and
+  code that wants to get around it can.
+
+> **Status: early.** Tested on Ubuntu 22.04, in an Ubuntu 24.04 VM and on GitHub's
+> `ubuntu-24.04` runner.
+
+## What it is for
 
 It answers one question: *does this command still run offline, and if not, what
 did it reach for first?* It is a test, like a snapshot test.
@@ -42,20 +88,21 @@ Linux only. Needs Python 3.11+, `strace`, `unshare` and `ip`. On Ubuntu 24.04,
 including GitHub's runners, it also needs passwordless `sudo` to create the
 namespaces.
 
-Ubuntu 22.04's default `python3` is 3.10, so name a newer one. Not published yet,
-so install from a clone, either into a virtual environment:
+Ubuntu 22.04's default `python3` is 3.10, so name a newer one:
+
+```bash
+pipx install --python python3.12 git+https://github.com/manthos/airgap-lock@v0.1.0
+```
+
+or use a virtual environment:
 
 ```bash
 python3.12 -m venv .venv
 . .venv/bin/activate
-pip install /path/to/airgap-lock
+pip install git+https://github.com/manthos/airgap-lock@v0.1.0
 ```
 
-or with pipx:
-
-```bash
-pipx install --python python3.12 /path/to/airgap-lock
-```
+It is not on PyPI.
 
 ## Try it
 
@@ -70,13 +117,7 @@ echo $?                                            # 1
 curl itself fails both times, because there is no network. `init` therefore
 exits with 3, and still writes the lockfile.
 
-## Quick start
-
-```bash
-airgap-lock init -- pytest      # record destinations in airgap-lock.lock
-airgap-lock run -- pytest       # fail if a new destination appears
-airgap-lock update -- pytest    # accept the current destinations
-```
+## Usage
 
 airgap-lock checks a command, not a repository. `airgap-lock.lock` is written in
 the current folder, so run it from the project being checked and commit the file
@@ -117,12 +158,9 @@ failing is normal the first time something runs offline.
 
 ### GitHub Action
 
-```yaml
-- uses: OWNER/airgap-lock@REF   # not published yet
-  with:
-    run: pytest
-    mode: fail   # or warn
-```
+The [quick start](#quick-start) shows the step. The lockfile must already be
+committed. The action installs `strace` if it is missing, and uses the job's
+`python3`, which must be 3.11 or newer.
 
 ## How it works
 
@@ -243,3 +281,7 @@ is simpler: it blocks Python's `socket` inside the test process and needs no
 privileges, but doesn't cover other programs the tests start.
 
 Comparison based on each project's README, December 2026.
+
+## License
+
+[MIT](LICENSE)

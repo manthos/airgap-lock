@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,11 +7,17 @@ name = "airgap-lock"
 version = "0.1.0"
 description = "An offline test with a lockfile"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "manthos" }]
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+
+[project.urls]
+Repository = "https://github.com/manthos/airgap-lock"
 
 [project.scripts]
 airgap-lock = "airgap_lock.cli:main"

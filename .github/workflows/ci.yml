@@ -10,8 +10,8 @@ jobs:
       matrix:
         python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq strace
@@ -21,7 +21,7 @@ jobs:
   action:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Empty lockfile
         run: touch airgap-lock.lock
       - name: Local traffic only must pass

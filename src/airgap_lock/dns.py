@@ -10,6 +10,11 @@ ADDRESS = "127.0.0.53"
 # fails at once and can never reach a server the command itself started, which
 # a 127.x address would if that server listened on 0.0.0.0.
 POOL = ipaddress.ip_network("198.18.0.0/15")
+# The namespace's own addresses besides loopback; see inner.isolate(). Both are
+# from benchmarking ranges: tests often use 192.0.2.1 or 2001:db8::1 as a host
+# that doesn't answer, so those must stay outside.
+LOCAL = (str(POOL[-2]), "2001:2:0:ffff::1")
+OWN_POINTERS = {ipaddress.ip_address(a).reverse_pointer for a in (*LOCAL, "::1")}
 A, PTR = 1, 12
 
 
@@ -38,16 +43,19 @@ class FakeDNS:
             return dict(self.by_name)
 
     def resolve(self, name):
-        if name == "localhost" or name.endswith(".localhost") or name in self.local:
+        base = name.removesuffix(".localdomain")
+        if base == "localhost" or base.endswith(".localhost") or name in self.local:
             return "127.0.0.1"
         with self.lock:
             if name not in self.by_name:
                 n = len(self.by_name) + 1
-                self.by_name[name] = str(POOL[n]) if n < POOL.num_addresses else None
+                self.by_name[name] = str(POOL[n]) if n < POOL.num_addresses - 2 else None
             return self.by_name[name]
 
     def reverse(self, name):
-        """Name for a PTR query about an address we handed out, else None."""
+        """Name for a PTR query about our own or a fake address, else None."""
+        if name in OWN_POINTERS:
+            return "localhost"
         m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)\.(\d+)\.in-addr\.arpa", name)
         if not m:
             return None
@@ -73,6 +81,8 @@ class FakeDNS:
             addr = self.resolve(name)
             if addr is None:
                 rcode = 2
+            elif labels[-1] == "invalid":
+                rcode = 3  # reserved for names that don't exist (RFC 6761)
             elif qtype == A:
                 data = socket.inet_aton(addr)
         record = b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 5, len(data)) + data if data else b""
@@ -90,10 +100,15 @@ class FakeDNS:
     def _serve_tcp(self):
         while True:
             conn, _ = self.tcp.accept()
-            with conn:
-                try:
-                    conn.settimeout(2)
-                    reply = self.answer(conn.recv(4096)[2:])
+            threading.Thread(target=self._converse, args=(conn,), daemon=True).start()
+
+    def _converse(self, conn):
+        """One TCP client. It may send several queries, in pieces of any size."""
+        with conn, conn.makefile("rb") as stream:
+            try:
+                conn.settimeout(10)
+                while len(size := stream.read(2)) == 2:
+                    reply = self.answer(stream.read(int.from_bytes(size, "big")))
                     conn.sendall(struct.pack("!H", len(reply)) + reply)
-                except (IndexError, struct.error, OSError):
-                    pass
+            except (IndexError, struct.error, OSError):
+                pass

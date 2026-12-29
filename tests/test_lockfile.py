@@ -39,3 +39,8 @@ def test_lookup_only_is_weaker_than_a_connection():
 def test_update_keeps_wildcards_that_still_match():
     entries = parse("*.example.com:443\n*.gone.com:443\nold.org:80")
     assert updated(entries, [D("a.example.com", 443), D("n.org", 80)]) == {D("*.example.com", 443), D("n.org", 80)}
+
+
+def test_update_keeps_a_wildcard_that_only_matched_a_lookup():
+    entries = parse("*.example.com:443\na.org:443")
+    assert updated(entries, [D("a.example.com"), D("a.org")]) == {D("*.example.com", 443), D("a.org")}

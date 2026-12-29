@@ -111,3 +111,39 @@ def test_vsock_is_refused(tool):
         assert "Address family not supported" in r.err
         with pytest.raises(TimeoutError):
             server.accept()
+
+
+def test_renamed_host_socket_is_blocked(tool, tmp_path):
+    """As OpenSSH does for ControlMaster: bind, link to the real name, unlink."""
+    first, real = str(tmp_path / "master.a8Xk2"), str(tmp_path / "master")
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(first)
+        s.listen(50)
+        os.link(first, real)
+        os.unlink(first)
+        assert outside(real) == [real]
+        reached, err = isolated(tool, real)
+        assert reached == [] and f"blocked host socket: {real}" in err
+
+
+def test_abandoned_socket_file_can_be_replaced(tool):
+    """Left by an earlier run. A server deletes it before it binds again."""
+    path = f"/tmp/airgap-lock-test-{os.getpid()}.sock"
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(path)
+    try:
+        r = tool.python("init", f"import os, socket; os.unlink({path!r}); socket.socket(socket.AF_UNIX).bind({path!r}); print('ok')")
+        assert r.out == "ok\n", r.err
+    finally:
+        os.unlink(path)
+
+
+@pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_DGRAM, socket.SOCK_SEQPACKET])
+def test_live_sockets_of_every_type_are_blocked(tool, tmp_path, kind):
+    path = str(tmp_path / "live.sock")
+    with socket.socket(socket.AF_UNIX, kind) as s:
+        s.bind(path)
+        if kind != socket.SOCK_DGRAM:
+            s.listen()
+        assert outside(path) == [path]
+        assert isolated(tool, path)[0] == []

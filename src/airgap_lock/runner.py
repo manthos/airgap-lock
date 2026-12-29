@@ -5,6 +5,7 @@ the namespaces) -> strace and the command (both you)
 """
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -17,6 +18,7 @@ from airgap_lock import sockets, trace
 BOOT = "import sys; sys.path.append(sys.argv.pop(1)); from airgap_lock.inner import main; main()"
 
 
+LIMITS = sorted({v for k, v in vars(resource).items() if k.startswith("RLIMIT_")})
 SIGNALS = (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -56,6 +58,16 @@ def command_line(method, cfg, tools):
     return ["sudo", "-n", "--", *ns, "--", *(["env", f"LD_LIBRARY_PATH={lib}"] if lib else []), *python]
 
 
+def may_ping():
+    """Whether the host lets this user open ICMP sockets, as most systems do."""
+    try:
+        with open("/proc/sys/net/ipv4/ping_group_range") as f:
+            low, high = map(int, f.read().split())
+    except (OSError, ValueError):
+        return False
+    return any(low <= g <= high for g in (os.getgid(), *os.getgroups()))
+
+
 def original_environ():
     """The environment as we received it, before Python's own locale changes."""
     with open("/proc/self/environ", "rb") as f:
@@ -73,7 +85,8 @@ def attempt(method, cmd, timeout, tools, allowed=(), quiet=False):
         keep = os.open(alive, os.O_RDWR | os.O_CLOEXEC)
         cfg = dict(dir=d, cmd=cmd, method=method, timeout=timeout, launcher=os.getpid(), umask=umask,
                    uid=os.getuid(), gid=os.getgid(), groups=os.getgroups(), strace=tools["strace"], ip=tools["ip"],
-                   sockets=sockets.listed(), allowed=[os.path.abspath(p) for p in allowed],
+                   ping=may_ping(),
+                   limits=[(n, *resource.getrlimit(n)) for n in LIMITS], sockets=sockets.listed(), allowed=[os.path.abspath(p) for p in allowed],
                    signals=SIGNALS, ignored=[s for s in SIGNALS if signal.getsignal(s) == signal.SIG_IGN],
                    host_ns={n: os.stat(f"/proc/self/ns/{n}").st_ino for n in ("net", "mnt", "pid")})
         pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) if quiet else {}

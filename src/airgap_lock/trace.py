@@ -3,14 +3,13 @@ import ipaddress
 import os
 import re
 
+from airgap_lock.dns import LOCAL
 from airgap_lock.lockfile import Destination
 
 LINE = re.compile(r"^(\d+)(?:<(.*?)>)?\s+(.*)$")
 RESUMED = re.compile(r"^<\.\.\. (\w+) resumed>")
 CALL = re.compile(r"^(\w+)\((.*)$")
 ADDR = re.compile(r'sin6?_port=htons\((\d+)\).*?(?:inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)")')
-# The namespace's own addresses besides loopback; see inner.isolate().
-LOCAL = ("192.0.2.1", "2001:db8::1")
 UNIX = re.compile(r'sun_path="([^"]+)"')
 UNFINISHED = " <unfinished ...>"
 
@@ -42,8 +41,9 @@ def parse(lines, by_name, root_pid):
     found, paths, contacted, program = {}, {}, set(), {}
     started = complete = False
     for pid, comm, text in calls(lines):
-        if text.startswith("+++ ") and int(pid) == root_pid:
-            complete = True
+        if text.startswith(("+++ exited", "+++ killed")):  # not "superseded by execve"
+            program.pop(pid, None)
+            complete = complete or int(pid) == root_pid
         m = CALL.match(text)
         if not m:
             continue

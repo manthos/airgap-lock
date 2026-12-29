@@ -65,6 +65,20 @@ print(sorted(e for e in open("/proc/self/environ").read().split("\\0") if not e.
     assert got.splitlines() == want.splitlines()
 
 
+@pytest.mark.parametrize("files", [300, 3000])
+def test_resource_limits_are_kept(tool, files):
+    import resource
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    if hard != resource.RLIM_INFINITY and hard < 3000:
+        pytest.skip("the hard limit is too low")
+    limits = f"ulimit -Sn {files}; ulimit -Sc 0; "
+    show = "ulimit -Sa; ulimit -Ha"
+    want = subprocess.run(["bash", "-c", limits + show], capture_output=True, text=True, check=True).stdout
+    got = subprocess.run(["bash", "-c", limits + 'exec "$@"', "bash", *tool.args("init", "bash", "-c", show)],
+                         cwd=tool.dir, capture_output=True, text=True).stdout
+    assert str(files) in want and got.splitlines() == want.splitlines()
+
+
 def test_command_has_no_privileges_over_the_namespace(tool):
     r = tool("init", "sh", "-c", "grep -E 'CapEff|NoNewPrivs' /proc/self/status; ip link set lo down 2>&1; umount /proc 2>&1; true")
     if os.getuid():

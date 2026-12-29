@@ -81,5 +81,7 @@ def unused(entries, seen):
 
 def updated(entries, seen):
     """What was seen now, keeping the wildcards that still match something."""
-    kept = {e for e in entries if any(e.same_kind(s) for s in seen)}
-    return kept | {s for s in seen if not any(e.same_kind(s) for e in kept)}
+    def covers(e, s):
+        return e.allows(s) if e.host.startswith("*.") else e.same_kind(s)
+    kept = {e for e in entries if any(covers(e, s) for s in seen)}
+    return kept | {s for s in seen if not any(covers(e, s) for e in kept)}

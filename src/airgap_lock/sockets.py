@@ -6,8 +6,10 @@ command, unseen. So every socket that exists when the run starts is blocked,
 apart from a few that only show things, log things or look up users.
 """
 import ctypes
+import errno
 import os
 import platform
+import socket
 import stat
 import struct
 
@@ -59,15 +61,35 @@ def on_disk():
     yield from _walk("/tmp", 2)
 
 
+def _renamed(host_listed):
+    """Sockets next to a listed path that is gone. OpenSSH binds its shared
+    connection under a temporary name and then renames it, and the kernel only
+    remembers the first name."""
+    for folder in {os.path.dirname(p) for p in host_listed if not os.path.lexists(p)}:
+        yield from _walk(folder, 0)
+
+
+def _abandoned(path):
+    """Nobody listens there any more. Blocking such a file would only stop the
+    command from replacing it. A datagram connect sends nothing, and fails
+    differently if a socket of another type is listening."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.setblocking(False)
+            return s.connect_ex(path) == errno.ECONNREFUSED
+    except OSError:  # such as a path that is too long
+        return False
+
+
 def to_block(host_listed, allowed):
     """Real paths of the sockets to block."""
     allowed = {os.path.realpath(p) for p in allowed}
-    for path in sorted({os.path.realpath(p) for p in [*host_listed, *on_disk()]} - allowed):
+    for path in sorted({os.path.realpath(p) for p in [*host_listed, *on_disk(), *_renamed(host_listed)]} - allowed):
         name = os.path.basename(path)
         if path.startswith(KEEP) or path.startswith("/run/user/") and name.startswith("wayland-"):
             continue
         try:
-            if stat.S_ISSOCK(os.lstat(path).st_mode):
+            if stat.S_ISSOCK(os.lstat(path).st_mode) and not _abandoned(path):
                 yield path
         except (FileNotFoundError, NotADirectoryError):
             pass

@@ -42,11 +42,21 @@ def parse_args(argv):
         if name == "run":
             p.add_argument("--mode", choices=["fail", "warn"], default="fail",
                            help="warn: report new destinations but don't fail (default: fail)")
-        p.add_argument("cmd", nargs="+", metavar="CMD")
-    argv = list(argv)
-    if "--" not in argv and not {"-h", "--help"} & set(argv):
+    # Split here: argparse would drop a -- that belongs to the command.
+    options = list(argv)
+    cut = options.index("--") if "--" in options else len(options)
+    options, cmd = options[:cut], options[cut + 1:]
+    if not cmd and not {"-h", "--help"} & set(options):
         ap.error("put -- before the command")
-    return ap.parse_args(argv)
+    args = ap.parse_args(options)
+    args.cmd = cmd
+    return args
+
+
+def proxies():
+    """Names of the proxy variables that are set. Their values may hold passwords."""
+    return sorted(k for k, v in os.environ.items()
+                  if v and k.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"))
 
 
 def describe(dest, programs):
@@ -71,6 +81,8 @@ def report_command(result, timeout):
     for path, programs in sorted(result.blocked.items()):
         if path != "/run/nscd/socket":  # every glibc program tries this one
             say(f"blocked host socket: {path}  (by {', '.join(sorted(programs))})")
+    if names := proxies():
+        say(f"{', '.join(names)} set: destinations behind the proxy are not seen")
     if result.leftovers:
         what = "killed" if result.timed_out else "killed processes the command left running"
         say(f"{what}: {', '.join(result.leftovers)}")

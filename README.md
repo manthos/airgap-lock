@@ -80,7 +80,7 @@ airgap-lock update -- pytest    # accept the current destinations
 
 airgap-lock checks a command, not a repository. `airgap-lock.lock` is written in
 the current folder, so run it from the project being checked and commit the file
-there. Your command still runs as you, with your groups and environment.
+there. Your command still runs as you, with your groups, environment and limits.
 
 The lockfile is meant to be read and reviewed:
 
@@ -93,7 +93,8 @@ telemetry.example.net  lookup only
 
 `host:port` is TCP. `lookup only` means the name was looked up but never
 contacted; if the command later connects to it, that counts as new. You can
-write wildcards by hand, and `update` keeps those that still match something.
+write wildcards by hand, and `update` keeps those that still match something,
+even if that was only a lookup.
 A wildcard covers subdomains at any depth, but not the domain itself.
 
 | Option | |
@@ -108,7 +109,7 @@ A wildcard covers subdomains at any depth, but not the domain itself.
 |---|---|
 | 0 | No new destination |
 | 1 | New destination |
-| 2 | airgap-lock error. The command was not run, or its trace can't be trusted. |
+| 2 | airgap-lock error or interrupted. The command was not run, or its trace can't be trusted. |
 | 3 | The command failed or timed out, with no new destination |
 
 `init` and `update` still write the lockfile when the command fails, because
@@ -128,7 +129,8 @@ failing is normal the first time something runs offline.
 1. New network, mount and PID namespaces are created with only loopback up.
 2. A fake DNS server inside gives each hostname its own address from
    198.18.0.0/15, which has no route. `resolv.conf`, `hosts` and
-   `nsswitch.conf` are replaced inside the namespace only.
+   `nsswitch.conf` are replaced inside the namespace only. From `hosts`, only the
+   names of this machine and of loopback addresses are kept.
 3. `strace` records connects and UDP sends, with the process name.
 4. Addresses are mapped back to hostnames. Hardcoded IPs are shown as they are.
 5. Unix sockets that exist on the host are blocked, and vsock is refused.
@@ -147,18 +149,42 @@ your command is not run.
   don't use it as a firewall allowlist.
 - **Only code that runs is seen.** A clean result covers the paths that ran, and
   not the gaps under [Local sockets](#local-sockets).
+- **A proxy hides what is behind it.** With `HTTPS_PROXY` or similar set, only the
+  proxy itself is recorded, and a proxy on localhost isn't recorded at all.
+  airgap-lock says when such a variable is set, but not when a proxy comes from a
+  configuration file. Unset it for the run.
+- **Programs that check for a network first may never try.** If a program looks for
+  a default route and finds none, it can skip a call it would make online.
+- **Loopback is never reported**, even when nothing listens there. That includes a
+  name your `/etc/hosts` points to `127.0.0.1`, as some ad blocking lists do.
+- **Some pings are missed.** `ping` itself is reported, as `host:1025/udp`, because
+  it first makes a UDP connect to that port. A library that only sends ICMP is not.
+- **A UDP connect counts as a contact**, although it sends nothing. Programs often
+  connect to an address such as `8.8.8.8:80` just to learn their own IP.
 - **Delayed calls can be missed.** Some libraries send telemetry from a background
   thread several seconds after they are imported. A command that ends sooner never
   makes the call, so a short run can be clean while the full test suite isn't. Use
   the longest command you normally run for `init`.
+- **Every name resolves**, except under `.invalid`. A test that expects a lookup of
+  another nonexistent name to fail will break. So will one that needs multicast.
 - **`sudo` and other setuid programs don't gain privileges** inside the command.
+  Programs installed as snaps don't start for the same reason.
+- **Without `sudo`, other users' files seem to belong to `nobody`**, root's
+  included. A program that checks this may stop early: `ssh` does if
+  `~/.ssh/config` belongs to root, and then its destination is not seen. Use
+  `--isolation sudo` in that case.
 - **Background processes end with the command.** What they would have contacted
   later is not seen.
 - **Services on the host are unavailable** inside, including Docker, D-Bus and
   databases. See the next section.
 - **`io_uring` is unavailable** inside, since it can connect without being traced.
 - **Tracing needs `ptrace`.** A debugger or another `strace` won't work inside,
-  and some containers forbid it.
+  and some containers forbid it. LeakSanitizer, which AddressSanitizer turns on by
+  default, fails too: set `ASAN_OPTIONS=detect_leaks=0`.
+- **Many small network sends get slower**, local ones too: 100,000 took 7 s instead
+  of 0.4 s on one machine.
+- **Open file descriptors are not passed on**, apart from standard input, output and
+  error. Under `make -j`, a nested `make` therefore runs one job at a time.
 - **It is not proof of an air gap**, and it is not a sandbox for hostile code.
 
 ### Local sockets
@@ -166,9 +192,11 @@ your command is not run.
 A network namespace doesn't cover Unix sockets, so a program on the host could
 use the network for the command without being seen. airgap-lock blocks every
 socket that exists when the run starts: systemd-resolved, nscd, Avahi, D-Bus,
-systemd, Docker, containerd, Podman, snapd, SSH and GPG agents, databases and so
-on. When a command tries one, airgap-lock says so. This is only a note and
-doesn't change the exit code.
+systemd, Docker, containerd, Podman, snapd, SSH and GPG agents, shared SSH
+connections (`ControlMaster`), databases and so on. When a command tries one,
+airgap-lock says so, except for nscd, which almost every program tries. This is
+only a note and doesn't change the exit code. The command can't delete or replace
+a blocked socket file. Files left by a service that is gone are not blocked.
 
 These stay reachable:
 
@@ -178,7 +206,8 @@ These stay reachable:
 - **Anything you pass to `--allow-socket`.** Allowing Docker's socket, for
   example, gives the command the network through containers, unseen.
 - **Sockets created during the run**, such as when a host service restarts.
-- **Unusual paths:** a socket that is also visible through a second mount, or one
+- **Unusual paths:** a socket that its service opened by a relative path outside
+  `/run` and `/tmp`, one that is also visible through a second mount, or one
   outside `/run` and `/tmp` that belongs to another network namespace, such as a
   container's.
 

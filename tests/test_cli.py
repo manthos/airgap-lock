@@ -1,4 +1,9 @@
+import subprocess
+import sys
+
 import pytest
+
+from conftest import PACKAGE
 
 FETCH = ("sh", "-c", "curl -s http://api.example.com; true")
 
@@ -52,3 +57,19 @@ def test_warn_mode(tool):
 def test_command_output_and_arguments_pass_through(tool):
     r = tool("init", "sh", "-c", 'printf "%s|" "$@"; echo err >&2', "sh", "a b", "--", "$x")
     assert r.out == "a b|--|$x|" and "err\n" in r.err
+
+
+def test_only_the_first_double_dash_is_ours(tool):
+    assert tool("init", "printf", "%s|", "a", "--", "b").out == "a|--|b|"
+    p = subprocess.run([sys.executable, str(PACKAGE), "run", "touch", "ran", "--", "x"], cwd=tool.dir,
+                       capture_output=True, text=True)
+    assert p.returncode == 2 and "touch" in p.stderr
+    assert not (tool.dir / "ran").exists()
+
+
+def test_proxy_is_mentioned_without_its_value(tool):
+    tool.lock()
+    r = tool("run", "sh", "-c", "curl -s https://hidden.example.com; true",
+             env={"https_proxy": "http://user:secret@127.0.0.1:9", "no_proxy": ""})
+    assert r.code == 0 and "https_proxy" in r.err and "behind the proxy" in r.err
+    assert "secret" not in r.err and "no_proxy" not in r.err

@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import re
+import resource
 import select
 import signal
 import socket
@@ -16,7 +17,7 @@ import sys
 import time
 
 from airgap_lock import dns, sockets
-from airgap_lock.trace import LOCAL
+from airgap_lock.dns import LOCAL
 
 MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND = 2, 4, 8, 4096
 PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 24, 38, 47, 4
@@ -44,11 +45,12 @@ def run_ip(cfg, *args):
 
 
 def read_hosts(hostname):
-    """Loopback lines of /etc/hosts, plus every name this machine has for itself.
+    """New contents for /etc/hosts, and the names in it.
 
-    Other entries are dropped, so those hosts are reported by name.
+    Keeps loopback lines, plus every name this machine has for itself. Other
+    entries are dropped, so those hosts are reported by name.
     """
-    keep, own = ["127.0.0.1 localhost\n"], {hostname}
+    keep, own, local = ["127.0.0.1 localhost\n"], {hostname}, set()
     try:
         lines = open("/etc/hosts", errors="replace").readlines()
     except FileNotFoundError:
@@ -59,8 +61,9 @@ def read_hosts(hostname):
             own.update(names)
         elif addr.startswith("127.") or addr == "::1":
             keep.append(line.rstrip("\n") + "\n")
+            local.update(names)
     own.discard("localhost")
-    return "".join(keep) + f"127.0.0.1 {' '.join(sorted(own))}\n", own
+    return "".join(keep) + f"127.0.0.1 {' '.join(sorted(own))}\n", own | local
 
 
 def isolate(cfg):
@@ -81,6 +84,13 @@ def isolate(cfg):
     except subprocess.CalledProcessError:
         pass  # IPv6 is turned off in this kernel
 
+    if cfg["ping"]:  # off in a new namespace, so ping would fail before trying
+        try:
+            with open("/proc/sys/net/ipv4/ping_group_range", "w") as f:
+                f.write(f"{cfg['gid']} {cfg['gid']}")
+        except OSError:
+            pass
+
     def replace(path, body):
         copy = os.path.join(cfg["dir"], os.path.basename(path))
         with open(copy, "w") as f:
@@ -89,7 +99,7 @@ def isolate(cfg):
         bind_over(copy, path)
 
     replace("/etc/resolv.conf", f"nameserver {dns.ADDRESS}\nsearch .\noptions timeout:2 attempts:1\n")
-    hosts, own_names = read_hosts(socket.gethostname())
+    hosts, local_names = read_hosts(socket.gethostname())
     if os.path.exists("/etc/hosts"):
         replace("/etc/hosts", hosts)
     # nss-resolve and nss-mdns ask host daemons instead. Force plain DNS.
@@ -119,7 +129,7 @@ def isolate(cfg):
         with s:
             if s.connect_ex((target, 9)) not in (errno.ENETUNREACH, errno.EADDRNOTAVAIL):
                 raise RuntimeError(f"a route to {target} still exists")
-    return own_names, blocked
+    return local_names, blocked
 
 
 def read_environ(cfg):
@@ -136,6 +146,16 @@ def drop_privileges(cfg):
         if libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) and ctypes.get_errno() != errno.EINVAL:
             check(1, f"drop capability {cap}")
     check(libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no_new_privs")
+
+
+def restore_limits(cfg):
+    """sudo sets some resource limits (ulimit) of its own."""
+    for which, *limit in cfg["limits"]:
+        if resource.getrlimit(which) != tuple(limit):
+            try:
+                resource.setrlimit(which, limit)
+            except (OSError, ValueError):
+                pass  # a container may not let root raise it
 
 
 def restore_signals(cfg):
@@ -234,10 +254,11 @@ def main():
         launcher = select.poll()
         launcher.register(os.open(os.path.join(cfg["dir"], "alive"), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 0)
         env = read_environ(cfg)  # needs the host's /proc
-        own_names, blocked = isolate(cfg)
-        server = dns.FakeDNS(own_names)
+        local_names, blocked = isolate(cfg)
+        server = dns.FakeDNS(local_names)
         drop_privileges(cfg)
         sockets.refuse_vsock(libc)
+        restore_limits(cfg)
         proc = start(cfg, env)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
         print(f"{e} {getattr(e, 'stderr', '') or ''}".strip(), file=sys.stderr)

@@ -9,8 +9,11 @@ to reach and fails if one isn't in a lockfile you commit.
 > a GitHub runner. Not published yet, and the action hasn't run on GitHub.
 
 It answers one question: *does this command still run offline, and if not, what
-did it reach for first?* It is a test, like a snapshot test. It is not a
-security monitor, and it does not protect a CI job.
+did it reach for first?* It is a test, like a snapshot test.
+
+**Scope:** airgap-lock catches *accidental* network calls. It is not a security
+sandbox or a security monitor. Code that wants to get around it can, and the
+known gaps are listed under [Limits](#limits).
 
 **Best fit:** commands that should make no network contacts, such as unit tests,
 offline tools and local AI apps. A model server already running on the host can't

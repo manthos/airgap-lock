@@ -12,6 +12,45 @@ It answers one question: *does this command still run offline, and if not, what
 did it reach for first?* It is a test, like a snapshot test. It is not a
 security monitor, and it does not protect a CI job.
 
+**Best fit:** commands that should make no network contacts, such as unit tests,
+offline tools and local AI apps. A model server already running on the host can't
+be reached, so the command has to start its own. **Poor fit:** code that needs
+live responses.
+
+## Install
+
+Linux only. Needs Python 3.11+, `strace`, `unshare` and `ip`. On Ubuntu 24.04,
+including GitHub's runners, it also needs passwordless `sudo` to create the
+namespaces.
+
+Ubuntu 22.04's default `python3` is 3.10, so name a newer one. Not published yet,
+so install from a clone, either into a virtual environment:
+
+```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
+pip install /path/to/airgap-lock
+```
+
+or with pipx:
+
+```bash
+pipx install --python python3.12 /path/to/airgap-lock
+```
+
+## Try it
+
+In an empty folder:
+
+```bash
+airgap-lock init -- curl -sS https://example.com   # records example.com:443
+airgap-lock run -- curl -sS https://example.org    # new destination
+echo $?                                            # 1
+```
+
+curl itself fails both times, because there is no network. `init` therefore
+exits with 3, and still writes the lockfile.
+
 ## Quick start
 
 ```bash
@@ -20,9 +59,9 @@ airgap-lock run -- pytest       # fail if a new destination appears
 airgap-lock update -- pytest    # accept the current destinations
 ```
 
-Linux only. Needs Python 3.11+, `strace`, `unshare` and `ip`. On Ubuntu 24.04,
-including GitHub's runners, it also needs passwordless `sudo` to create the
-namespaces. Your command still runs as you, with your groups and environment.
+airgap-lock checks a command, not a repository. `airgap-lock.lock` is written in
+the current folder, so run it from the project being checked and commit the file
+there. Your command still runs as you, with your groups and environment.
 
 The lockfile is meant to be read and reviewed:
 
@@ -84,9 +123,11 @@ your command is not run.
 - **Only first contacts are seen.** Every outside connection fails, so anything
   the command would contact only after a successful reply never appears: a
   redirect target, a download host named in an API response, the second step of
-  a login. A lockfile is not a full list of what the command uses online, so
+  a login. What the command tries after a failure, such as a fallback mirror, is
+  seen. A lockfile is not a full list of what the command uses online, so
   don't use it as a firewall allowlist.
-- **Only code that runs is seen.** An untested path is an unknown path.
+- **Only code that runs is seen.** A clean result covers the paths that ran, and
+  not the gaps under [Local sockets](#local-sockets).
 - **`sudo` and other setuid programs don't gain privileges** inside the command.
 - **Background processes end with the command.** What they would have contacted
   later is not seen.
@@ -133,9 +174,10 @@ cron jobs.
 | Needs | Linux, `strace`, usually `sudo` | A GitHub Actions runner (Linux, Windows or macOS) | A single Go binary; Docker for `--run` |
 
 **Choose Harden-Runner** to detect or block unwanted traffic in real CI jobs.
-airgap-lock does neither. Harden-Runner is free for public repositories on
-GitHub-hosted runners; private repositories and self-hosted runners need its
-paid tier.
+airgap-lock does neither. It sees the calls that follow a successful connection,
+but doesn't test whether your code works offline. Harden-Runner is free for
+public repositories on GitHub-hosted runners; private repositories and
+self-hosted runners need its paid tier.
 
 **Choose airgap-check** to prepare an AI app for an offline deployment. It can
 find problems without running the code and suggests fixes such as cache

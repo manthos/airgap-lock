@@ -131,6 +131,10 @@ your command is not run.
   don't use it as a firewall allowlist.
 - **Only code that runs is seen.** A clean result covers the paths that ran, and
   not the gaps under [Local sockets](#local-sockets).
+- **Delayed calls can be missed.** Some libraries send telemetry from a background
+  thread several seconds after they are imported. A command that ends sooner never
+  makes the call, so a short run can be clean while the full test suite isn't. Use
+  the longest command you normally run for `init`.
 - **`sudo` and other setuid programs don't gain privileges** inside the command.
 - **Background processes end with the command.** What they would have contacted
   later is not seen.

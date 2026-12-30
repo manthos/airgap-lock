@@ -8,6 +8,10 @@ a lockfile you commit.
 
 Any language. Your laptop or GitHub Actions. No account.
 
+- A snapshot test for network calls: a new destination fails the check.
+- Watches traced child processes in any language, including hardcoded IPs.
+- Runs your command where it already is: no container or image to build.
+
 ```console
 $ airgap-lock run -- pytest -q
 .                                                                        [100%]
@@ -269,10 +273,13 @@ cron jobs.
 | | airgap-lock | [Harden-Runner](https://github.com/step-security/harden-runner) | [airgap-check](https://github.com/humanethq/airgap-check) |
 |---|---|---|---|
 | Purpose | Offline test of one command | Security monitoring of CI jobs | Find what an AI app fetches at runtime, before an offline deployment |
+| Fails on a new destination | Yes, against the lockfile (`--mode warn` only reports) | Not documented; `block` mode stops disallowed calls, `audit` logs them | No baseline; exits 0 whatever it finds |
+| Hardcoded IPs | Reported by address, from any traced process | Records the IP addresses contacted | `--run` records them from Python and Node only; other calls to them just fail |
+| Container needed | No | No; a job that runs wholly in a container isn't supported on GitHub-hosted runners | Docker for `--run`; none for the default scan |
 | Network during the run | None | On: audited, or limited to allowed domains | None with `--run`; the default scan doesn't run the app |
 | What it sees | First contacts by any traced process | Real traffic, including what follows a successful reply; also file and process events | Static findings; with `--run`, DNS, TLS and HTTP attempts plus Python and Node hooks |
 | What it compares against | A lockfile in your repository | A baseline built from past runs, or an allowlist | Built-in and custom rules |
-| Needs | Linux, `strace`, usually `sudo` | A GitHub Actions runner (Linux, Windows or macOS) | A single Go binary; Docker for `--run` |
+| Needs | Linux and `strace`. Ubuntu 24.04 also needs passwordless `sudo`, which GitHub's runners already have | A GitHub Actions runner (Linux, Windows or macOS) | A single Go binary; Docker for `--run` |
 
 **Choose Harden-Runner** to watch or restrict real CI traffic. It sees the calls
 that follow a successful connection, which airgap-lock never does, but it
@@ -289,7 +296,8 @@ For Python tests alone, [pytest-socket](https://github.com/miketheman/pytest-soc
 is simpler: it blocks Python's `socket` inside the test process and needs no
 privileges, but doesn't cover other programs the tests start.
 
-Comparison based on each project's README, December 2026.
+Comparison based on each project's documentation and, for airgap-check, its source
+at v0.2.3, December 2026.
 
 ## License
 

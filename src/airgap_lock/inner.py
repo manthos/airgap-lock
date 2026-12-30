@@ -216,21 +216,31 @@ def traced():
                 yield int(entry), re.search(r"^Name:\s+(.*)$", status, re.M)[1]
 
 
+def alone(names):
+    """Kill what is still traced, adding it to names. True once only we are left."""
+    for pid, name in traced():
+        names[pid] = name
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    reap()
+    return [p for p in os.listdir("/proc") if p.isdigit()] == ["1"]
+
+
 def kill_leftovers():
     """Kill what the command left, then let strace finish writing its log."""
     names, deadline = {}, time.monotonic() + 5
-    while time.monotonic() < deadline:
-        for pid, name in traced():
-            names[pid] = name
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        reap()
-        if [p for p in os.listdir("/proc") if p.isdigit()] == ["1"]:
-            return sorted(names.values())
+    while not alone(names):
+        if time.monotonic() >= deadline:
+            # If the whole machine stalled, the time is up although nothing had
+            # a chance to exit. Give it a moment and look once more.
+            time.sleep(1)
+            if alone(names):
+                break
+            raise RuntimeError("processes left by the command could not be stopped")
         time.sleep(TICK / 4)
-    raise RuntimeError("processes left by the command could not be stopped")
+    return sorted(names.values())
 
 
 def supervise(cfg, proc, launcher):
@@ -248,7 +258,13 @@ def supervise(cfg, proc, launcher):
 def main():
     cfg = json.loads(sys.argv[1])
     restore_signals(cfg)
+
+    def step(text):  # for the launcher's error message
+        with open(os.path.join(cfg["dir"], "step"), "w") as f:
+            f.write(text)
+
     try:
+        step("setting up the isolation")
         # The launcher holds the other end open for as long as it lives. sudo
         # stands between us, so a parent-death signal would not work.
         launcher = select.poll()
@@ -259,15 +275,18 @@ def main():
         drop_privileges(cfg)
         sockets.refuse_vsock(libc)
         restore_limits(cfg)
+        step("starting the command under strace")
         proc = start(cfg, env)
+        step("running the command")
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as e:
         print(f"{e} {getattr(e, 'stderr', '') or ''}".strip(), file=sys.stderr)
         sys.exit(2)
     code, timed_out = supervise(cfg, proc, launcher)
     proc.returncode = code or 0  # already reaped
     try:
+        step("stopping what the command left running")
         leftovers = kill_leftovers()
-    except RuntimeError as e:
+    except (OSError, RuntimeError) as e:
         print(e, file=sys.stderr)
         sys.exit(2)
     path = os.path.join(cfg["dir"], "result.json")

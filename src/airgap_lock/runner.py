@@ -5,6 +5,7 @@ the namespaces) -> strace and the command (both you)
 """
 import json
 import os
+import platform
 import resource
 import shutil
 import signal
@@ -23,7 +24,10 @@ SIGNALS = (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP)
 
 
 class IsolationError(Exception):
-    pass
+    """step, code and stderr say where a run failed, as far as that is known."""
+    def __init__(self, message, step="", code=None, stderr=""):
+        super().__init__(message)
+        self.step, self.code, self.stderr = step, code, stderr
 
 
 class Interrupted(Exception):
@@ -82,6 +86,8 @@ def attempt(method, cmd, timeout, tools, allowed=(), quiet=False):
         alive, log = os.path.join(d, "alive"), os.path.join(d, "trace")
         os.mkfifo(alive, 0o600)
         os.close(os.open(log, os.O_CREAT | os.O_WRONLY, 0o600))
+        with open(os.path.join(d, "step"), "w") as f:
+            f.write("creating the namespaces")  # inner.py takes over from here
         keep = os.open(alive, os.O_RDWR | os.O_CLOEXEC)
         cfg = dict(dir=d, cmd=cmd, method=method, timeout=timeout, launcher=os.getpid(), umask=umask,
                    uid=os.getuid(), gid=os.getgid(), groups=os.getgroups(), strace=tools["strace"], ip=tools["ip"],
@@ -94,7 +100,7 @@ def attempt(method, cmd, timeout, tools, allowed=(), quiet=False):
             proc = subprocess.Popen(command_line(method, cfg, tools), env=original_environ(), **pipes)
         except OSError as e:
             os.close(keep)
-            raise IsolationError(str(e)) from None
+            raise IsolationError(str(e), "creating the namespaces") from None
         try:
             _, err = proc.communicate()
         except BaseException:
@@ -108,17 +114,20 @@ def attempt(method, cmd, timeout, tools, allowed=(), quiet=False):
         finally:
             if keep is not None:
                 os.close(keep)
+        err = (err or b"").decode(errors="replace").strip()
         try:
             with open(os.path.join(d, "result.json")) as f:
                 r = json.load(f)
         except FileNotFoundError:
-            raise IsolationError((err or b"").decode(errors="replace").strip() or "no result from the isolated run") from None
+            with open(os.path.join(d, "step")) as f:
+                step = f.read()
+            raise IsolationError(err or "no result from the isolated run", step, proc.returncode, err) from None
         with open(log, errors="replace") as f:
             seen, paths, started, complete = trace.parse(f, r["names"], r["pid"])
     if not started:
-        raise IsolationError(f"could not start {cmd[0]!r}")
+        raise IsolationError(f"could not start {cmd[0]!r}", "starting the command under strace", r["code"], err)
     if not complete:
-        raise IsolationError("the trace is incomplete, so destinations may be missing")
+        raise IsolationError("the trace is incomplete, so destinations may be missing", "reading the trace", r["code"], err)
     blocked = {}
     for path, programs in paths.items():
         if (real := os.path.realpath(path)) in r["blocked"]:
@@ -126,7 +135,31 @@ def attempt(method, cmd, timeout, tools, allowed=(), quiet=False):
     return Result(r["code"], r["timed_out"], r["leftovers"], seen, blocked)
 
 
-def run(cmd, timeout=None, method="auto", allowed=()):
+def explain(method, e):
+    """One rehearsal failure in detail. Never add the environment: it may hold secrets."""
+    code = "none" if e.code is None else f"signal {-e.code}" if e.code < 0 else e.code
+    error = "" if str(e) == e.stderr else f"    error: {e}\n"
+    stderr = e.stderr.replace("\n", "\n      ") or "(empty)"
+    return f"  isolation method: {method}\n    failed while: {e.step}\n{error}    exit code: {code}\n    stderr: {stderr}"
+
+
+def rehearse(methods, tools, allowed):
+    """Try the whole chain, tracing included, on a command that does nothing.
+
+    Return the first method that works, or None and what went wrong.
+    """
+    problems = [f"  Python {platform.python_version()}, kernel {platform.release()}"]
+    for m in methods:
+        try:
+            attempt(m, [shutil.which("true") or "/bin/true"], 20, tools, allowed, quiet=True)
+        except IsolationError as e:
+            problems.append(explain(m, e))
+        else:
+            return m, ""
+    return None, "\n".join(problems)
+
+
+def run(cmd, timeout=None, method="auto", allowed=(), warn=print):
     tools = find_tools()
     if not shutil.which(cmd[0]):
         raise IsolationError(f"command not found: {cmd[0]}")
@@ -136,14 +169,12 @@ def run(cmd, timeout=None, method="auto", allowed=()):
     for s in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(s) != signal.SIG_IGN:  # nohup
             signal.signal(s, stop)
-    problems = []
-    for m in ("userns", "sudo") if method == "auto" else (method,):
-        # Rehearse the whole chain, tracing included, on a command that does
-        # nothing. The real command starts only if that worked.
-        try:
-            attempt(m, [shutil.which("true") or "/bin/true"], 20, tools, allowed, quiet=True)
-        except IsolationError as e:
-            problems.append(f"{m}: {e}")
-            continue
-        return attempt(m, cmd, timeout, tools, allowed)
-    raise IsolationError("; ".join(problems))
+    methods = ("userns", "sudo") if method == "auto" else (method,)
+    works, problems = rehearse(methods, tools, allowed)
+    if not works:  # a busy machine can cause this, so try again, but only once
+        warn(f"warning: the isolation rehearsal failed, trying once more. First failure:\n{problems}")
+        works, problems = rehearse(methods, tools, allowed)
+    if not works:
+        raise IsolationError(f"the isolation rehearsal failed twice, so the command was not run. Second failure:\n{problems}")
+    # The real command starts only now, and is never retried.
+    return attempt(works, cmd, timeout, tools, allowed)

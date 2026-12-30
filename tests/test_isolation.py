@@ -1,10 +1,14 @@
+import json
 import os
 import pathlib
+import platform
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 
 import pytest
 
@@ -96,15 +100,52 @@ def test_root_caller_cannot_undo_the_isolation(tool):
     assert tool.entries() == ["root.example.com:80"]
 
 
-def test_isolation_failure_never_runs_the_command(tool, tmp_path):
-    """Hide unshare behind one that fails: exit 2, and the command didn't run."""
-    fake = tmp_path / "bin"
+def failing_unshare(tmp_path, failures):
+    """Put an unshare in front that fails this many times per method, then works.
+
+    Returns the environment to use, and a function giving the calls per method.
+    """
+    fake, log = tmp_path / "bin", tmp_path / "calls"
     fake.mkdir()
-    (fake / "unshare").write_text("#!/bin/sh\necho 'no namespaces today' >&2\nexit 1\n")
+    log.touch()
+    (fake / "unshare").write_text(f"""#!/bin/sh
+case " $* " in *" --user "*) method=userns;; *) method=sudo;; esac
+echo $method >> '{log}'
+[ "$(grep -c $method '{log}')" -gt {failures} ] && exec '{shutil.which("unshare")}' "$@"
+echo 'no namespaces today' >&2
+exit 7
+""")
     (fake / "unshare").chmod(0o755)
-    r = tool("init", "touch", "ran", env={"PATH": f"{fake}:{os.environ['PATH']}"})
-    assert r.code == 2 and "no namespaces today" in r.err
-    assert not (tool.dir / "ran").exists() and r.lock is None
+    return {"PATH": f"{fake}:{os.environ['PATH']}", "MY_TOKEN": "hunter2"}, lambda: Counter(log.read_text().split())
+
+
+def check_details(text):
+    for part in (f"Python {platform.python_version()}, kernel {platform.release()}", "isolation method: ",
+                 "failed while: creating the namespaces", "exit code: 7", "stderr: no namespaces today"):
+        assert part in text
+
+
+def test_rehearsal_that_fails_once_is_retried_with_a_warning(tool, tmp_path):
+    env, calls = failing_unshare(tmp_path, 1)
+    r = tool("init", "sh", "-c", "echo x >> ran", env=env)
+    assert r.code == 0 and r.lock == [], r.err
+    assert r.err.count("warning: the isolation rehearsal failed") == 1
+    check_details(r.err)
+    assert "MY_TOKEN" not in r.err and "hunter2" not in r.err
+    assert (tool.dir / "ran").read_text() == "x\n", "the command ran once"
+    assert max(calls().values()) == 3, "two rehearsals and the command"
+
+
+def test_rehearsal_that_fails_twice_never_runs_the_command(tool, tmp_path):
+    env, calls = failing_unshare(tmp_path, 99)
+    r = tool("init", "touch", "ran", env=env)
+    assert r.code == 2 and not (tool.dir / "ran").exists() and r.lock is None
+    first, second = r.err.split("failed twice, so the command was not run")
+    assert first.count("warning: the isolation rehearsal failed") == 1
+    check_details(first)
+    check_details(second)
+    assert "MY_TOKEN" not in r.err and "hunter2" not in r.err
+    assert set(calls().values()) == {2}, "one retry, no more"
 
 
 def test_unshare_that_isolates_nothing_is_caught(tool, tmp_path):
@@ -114,6 +155,7 @@ def test_unshare_that_isolates_nothing_is_caught(tool, tmp_path):
     (fake / "unshare").chmod(0o755)
     r = tool("init", "touch", "ran", env={"PATH": f"{fake}:{os.environ['PATH']}"})
     assert r.code == 2 and "still in the host" in r.err
+    assert "failed while: setting up the isolation" in r.err and "exit code: 2" in r.err
     assert not (tool.dir / "ran").exists()
 
 
@@ -180,7 +222,79 @@ def test_killing_airgap_lock_kills_the_command(tool, sig):
     assert gone(m)
 
 
+def status(pid):
+    """(name, state, parent) of a process, or None if it is gone."""
+    try:
+        text = pathlib.Path(f"/proc/{pid}/status").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    fields = dict(line.split(":\t", 1) for line in text.splitlines() if ":\t" in line)
+    return fields["Name"], fields["State"][0], int(fields["PPid"])
+
+
+def below(ancestor):
+    """{pid: (name, state, parent)} of everything under a process."""
+    everything = {int(p): s for p in os.listdir("/proc") if p.isdigit() and (s := status(p))}
+    found = {ancestor}
+    while more := {p for p, s in everything.items() if s[2] in found} - found:
+        found |= more
+    return {p: everything[p] for p in found if p in everything}
+
+
+def wait_for(condition, what, within=20):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if result := condition():
+            return result
+        time.sleep(0.01)
+    pytest.fail(f"control: {what}")
+
+
+def send(pid, name):
+    """Signal a process, which belongs to root if the namespaces were made with sudo."""
+    root = pathlib.Path(f"/proc/{pid}").stat().st_uid == 0 and os.getuid() != 0
+    subprocess.run([*(["sudo", "-n"] if root else []), "kill", f"-{name}", str(pid)], check=True)
+
+
+# The command stops its own tracer. Killing the command then leaves strace
+# behind, which airgap-lock waits for but can't stop.
+STOP_TRACER = "kill -STOP $(pgrep -x strace); sleep 60"
+
+
+def test_process_that_cannot_be_stopped_is_an_error(tool):
+    tool.lock()
+    start = time.monotonic()
+    r = tool("run", "sh", "-c", STOP_TRACER, options=["--timeout", "2"])
+    assert r.code == 2 and "could not be stopped" in r.err
+    assert "warning:" not in r.err, "the rehearsal was fine, and the command is not retried"
+    assert time.monotonic() - start < 20
+
+
+def test_stall_during_cleanup_with_nothing_left_passes(tool):
+    """Pause PID 1 until its time limit is over, and let the rest exit meanwhile."""
+    tool.lock()
+    p = subprocess.Popen(tool.args("run", "sh", "-c", STOP_TRACER, options=["--timeout", "3"]), cwd=tool.dir,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    strace, init = wait_for(lambda: next(((pid, s[2]) for pid, s in below(p.pid).items() if s[:2] == ("strace", "T")), None),
+                            "the command stopped strace")
+    config = json.loads(pathlib.Path(f"/proc/{init}/cmdline").read_text().split("\0")[-2])
+    step = pathlib.Path(config["dir"], "step")
+    wait_for(lambda: step.read_text().startswith("stopping"), "cleanup has begun")
+    send(init, "STOP")
+    wait_for(lambda: status(init)[1] == "T", "PID 1 is paused")
+    for pid in below(init).keys() - {init, strace}:
+        send(pid, "KILL")  # in case PID 1 was paused before it got to this
+    send(strace, "CONT")
+    wait_for(lambda: status(strace)[1] == "Z", "strace has exited")
+    time.sleep(5.5)
+    send(init, "CONT")
+    _, err = p.communicate(timeout=20)
+    assert p.returncode == 3 and "timed out after 3 s" in err, err
+    assert "could not be stopped" not in err
+
+
 def test_a_command_that_kills_its_tracer_is_an_error(tool):
     tool.lock()
-    r = tool("run", "sh", "-c", "kill -9 -1; exit 0")
+    r = tool("run", "sh", "-c", "echo x >> ran; kill -9 -1; exit 0")
     assert r.code == 2 and "incomplete" in r.err
+    assert (tool.dir / "ran").read_text() == "x\n", "the command itself is never retried"

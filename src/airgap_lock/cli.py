@@ -137,7 +137,7 @@ def main(argv=None):
         return ERROR
     try:
         entries = read_lock(args.lockfile, args.action)
-        result = runner.run(args.cmd, args.timeout, args.isolation, args.allow_socket)
+        result = runner.run(args.cmd, args.timeout, args.isolation, args.allow_socket, warn=say)
         return (compare if args.action == "run" else record)(args, entries, result)
     except runner.IsolationError as e:
         say(f"error: {e}")

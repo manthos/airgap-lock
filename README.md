@@ -189,8 +189,9 @@ committed. The action installs `strace` if it is missing, and uses the job's
 5. Unix sockets that exist on the host are blocked, and vsock is refused.
 6. When the command exits, anything it left running is killed.
 
-The whole chain is first rehearsed on `true`. If the isolation can't be set up,
-your command is not run.
+The whole chain is first rehearsed on `true`. If that fails, airgap-lock prints a
+warning with the details and rehearses once more. If it fails again, it exits with
+2 and your command is not run. Your command itself is never retried.
 
 ## Limits
 
@@ -234,6 +235,9 @@ your command is not run.
 - **Tracing needs `ptrace`.** A debugger or another `strace` won't work inside,
   and some containers forbid it. LeakSanitizer, which AddressSanitizer turns on by
   default, fails too: set `ASAN_OPTIONS=detect_leaks=0`.
+- **A heavily stalled machine can end in exit 2.** `strace` allows itself 3 seconds to
+  attach, so a longer pause at that moment kills the command before it starts. The
+  rehearsal is tried once more, but your command isn't: run airgap-lock again.
 - **Many small network sends get slower**, local ones too: 100,000 took 7 s instead
   of 0.4 s on one machine.
 - **Open file descriptors are not passed on**, apart from standard input, output and

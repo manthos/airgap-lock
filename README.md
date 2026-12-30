@@ -1,9 +1,12 @@
 # airgap-lock
 
-An offline test with a lockfile.
+**Your tests can pass while your code still tries to phone home.**
 
-Run a command with no network. airgap-lock records every destination it tried
-to reach and fails if one isn't in a lockfile you commit.
+airgap-lock runs a command, such as your test suite, with no network. It
+records what the command tries to reach and fails when a destination isn't in
+a lockfile you commit.
+
+Any language. Your laptop or GitHub Actions. No account.
 
 ```console
 $ airgap-lock run -- pytest -q
@@ -17,6 +20,9 @@ $ echo $?
 
 The test passed because the app ignores telemetry errors. airgap-lock still saw
 the attempt.
+
+It found default-on telemetry in a popular ML library during a 620-test run that
+passed: see [What it found](#what-it-found).
 
 ## Quick start
 
@@ -75,12 +81,17 @@ offline, but `airgap-lock init` recorded one destination:
 mobile.events.data.microsoft.com:443
 ```
 
-It came from `onnxruntime` 1.32.0, whose privacy notice says that official builds
+It came from `onnxruntime` 1.32.0, whose
+[privacy notice](https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md)
+says that official builds
 send telemetry to Microsoft by default. Importing the package was enough to
 trigger the attempt, several seconds later. With `ORT_DISABLE_TELEMETRY=1` set
 before `onnxruntime` is imported, all 620 tests passed with no destinations.
 
 airgap-lock saw the connection attempt, not what would have been sent.
+
+Found something interesting with this tool or surprising?
+[Open an issue](https://github.com/manthos/airgap-lock/issues).
 
 ## Install
 
@@ -263,11 +274,9 @@ cron jobs.
 | What it compares against | A lockfile in your repository | A baseline built from past runs, or an allowlist | Built-in and custom rules |
 | Needs | Linux, `strace`, usually `sudo` | A GitHub Actions runner (Linux, Windows or macOS) | A single Go binary; Docker for `--run` |
 
-**Choose Harden-Runner** to detect or block unwanted traffic in real CI jobs.
-airgap-lock does neither. It sees the calls that follow a successful connection,
-but doesn't test whether your code works offline. Harden-Runner is free for
-public repositories on GitHub-hosted runners; private repositories and
-self-hosted runners need its paid tier.
+**Choose Harden-Runner** to watch or restrict real CI traffic. It sees the calls
+that follow a successful connection, which airgap-lock never does, but it
+doesn't test whether your code works offline.
 
 **Choose airgap-check** to prepare an AI app for an offline deployment. It can
 find problems without running the code and suggests fixes such as cache

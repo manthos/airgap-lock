@@ -33,7 +33,7 @@ passed: see [What it found](#what-it-found).
 Linux only, with Python 3.11+ and `strace`. See [Install](#install) for the rest.
 
 ```bash
-pipx install git+https://github.com/manthos/airgap-lock@v0.1.0
+pipx install git+https://github.com/manthos/airgap-lock@v0.1.1
 
 airgap-lock init -- pytest      # record destinations in airgap-lock.lock
 airgap-lock run -- pytest       # fail if a new destination appears
@@ -44,7 +44,7 @@ Commit `airgap-lock.lock`, then check it in GitHub Actions on `ubuntu-24.04`,
 after the steps that install your project:
 
 ```yaml
-- uses: manthos/airgap-lock@v0.1.0
+- uses: manthos/airgap-lock@v0.1.1
   with:
     run: pytest
     mode: fail   # or warn, to annotate without failing
@@ -106,7 +106,7 @@ namespaces.
 Ubuntu 22.04's default `python3` is 3.10, so name a newer one:
 
 ```bash
-pipx install --python python3.12 git+https://github.com/manthos/airgap-lock@v0.1.0
+pipx install --python python3.12 git+https://github.com/manthos/airgap-lock@v0.1.1
 ```
 
 or use a virtual environment:
@@ -114,7 +114,7 @@ or use a virtual environment:
 ```bash
 python3.12 -m venv .venv
 . .venv/bin/activate
-pip install git+https://github.com/manthos/airgap-lock@v0.1.0
+pip install git+https://github.com/manthos/airgap-lock@v0.1.1
 ```
 
 It is not on PyPI.

@@ -25,6 +25,10 @@ $ echo $?
 The test passed because the app ignores telemetry errors. airgap-lock still saw
 the attempt.
 
+See it on a real repository: [main passes](https://github.com/manthos/airgap-lock-demo/actions?query=branch%3Amain),
+and [this pull request fails](https://github.com/manthos/airgap-lock-demo/pull/1) because it adds a new
+network destination, even though its tests pass.
+
 It found default-on telemetry in a popular ML library during a 620-test run that
 passed: see [What it found](#what-it-found).
 
